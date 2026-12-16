@@ -1,0 +1,164 @@
+name: Build Atelier Ledger PWA & APK
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build-assets:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout HTML
+        uses: actions/checkout@v4
+
+      - name: Generate PWA Files & Icons
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq librsvg2-bin
+          mkdir -p dist
+
+          cat << 'EOF' > dist/icon.svg
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+            <rect width="512" height="512" rx="112" fill="#114B3F"/>
+            <text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-family="Georgia,serif" font-weight="bold" font-size="224" fill="#FAF9F6">AL</text>
+          </svg>
+          EOF
+
+          rsvg-convert -w 192 -h 192 dist/icon.svg -o dist/icon-192.png
+          rsvg-convert -w 512 -h 512 dist/icon.svg -o dist/icon-512.png
+
+          cat << 'EOF' > dist/manifest.json
+          {
+            "name": "ATELIER LEDGER — GoPay × Jago Money Tracker",
+            "short_name": "Atelier Ledger",
+            "start_url": "./",
+            "scope": "./",
+            "display": "standalone",
+            "background_color": "#FAF9F6",
+            "theme_color": "#114B3F",
+            "icons": [
+              { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+              { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+              { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml" }
+            ]
+          }
+          EOF
+
+          cat << 'EOF' > dist/sw.js
+          const CACHE = "atelier-ledger-v1";
+          const FILES = ["./", "./index.html", "./manifest.json", "./icon.svg", "./icon-192.png", "./icon-512.png"];
+          self.addEventListener("install", e => {
+            e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)));
+            self.skipWaiting();
+          });
+          self.addEventListener("activate", e => {
+            e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))));
+            self.clients.claim();
+          });
+          self.addEventListener("fetch", e => {
+            if (e.request.method === "GET") {
+              e.respondWith(
+                fetch(e.request).then(r => {
+                  const cl = r.clone();
+                  caches.open(CACHE).then(c => c.put(e.request, cl));
+                  return r;
+                }).catch(() => caches.match(e.request))
+              );
+            }
+          });
+          EOF
+
+          python3 - << 'EOF'
+          import glob, re
+          files = [f for f in glob.glob("*.html") if f != "index.html"]
+          src = files[0] if files else "index.html"
+          with open(src, "r", encoding="utf-8") as f:
+              html = f.read()
+
+          html = html.replace(
+              "</head>",
+              '<link rel="manifest" href="./manifest.json" />\n  <link rel="apple-touch-icon" href="./icon-192.png" />\n</head>',
+              1
+          )
+          sw_code = """function setupChromePWA() {
+                  if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
+                    window.addEventListener('load', function () {
+                      navigator.serviceWorker.register('./sw.js').catch(function () {});
+                    });
+                  }
+                }
+
+                /* 14. BOOTSTRAP ON LOAD */"""
+          html = re.sub(r"function setupChromePWA\(\)[\s\S]*?/\* 14\. BOOTSTRAP ON LOAD \*/", sw_code, html, count=1)
+
+          with open("dist/index.html", "w", encoding="utf-8") as f:
+              f.write(html)
+          EOF
+
+      - name: Upload Web Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy-pwa:
+    needs: build-assets
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy Live PWA
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  build-apk:
+    needs: build-assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Web Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: www
+
+      - name: Setup Node & Java
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Compile Android APK
+        run: |
+          npm init -y
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npx cap init "Atelier Ledger" "com.atelier.ledger" --web-dir=www
+          npx cap add android
+          cp www/icon-512.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png 2>/dev/null || true
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Atelier-Ledger-Android-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
