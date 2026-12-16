@@ -14,7 +14,7 @@ jobs:
   build-assets:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout HTML
+      - name: Checkout Repo
         uses: actions/checkout@v4
 
       - name: Generate PWA Files & Icons
@@ -75,9 +75,13 @@ jobs:
           EOF
 
           python3 - << 'EOF'
-          import glob, re
-          files = [f for f in glob.glob("*.html") if f != "index.html"]
-          src = files[0] if files else "index.html"
+          import glob, re, sys
+          all_html = [f for f in glob.glob("**/*.html", recursive=True) if not f.startswith(("dist/", "www/"))]
+          if not all_html:
+              print("ERROR: File HTML belum diunggah ke repositori! Silakan unggah file .html Anda terlebih dahulu.")
+              sys.exit(1)
+          non_index = [f for f in all_html if not f.endswith("index.html")]
+          src = non_index[0] if non_index else all_html[0]
           with open(src, "r", encoding="utf-8") as f:
               html = f.read()
 
@@ -107,8 +111,10 @@ jobs:
           name: web-dist
           path: dist
 
-      - name: Setup Pages
+      - name: Setup Pages (Auto-Enable)
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Upload Pages Artifact
         uses: actions/upload-pages-artifact@v3
@@ -153,6 +159,7 @@ jobs:
           npx cap init "Atelier Ledger" "com.atelier.ledger" --web-dir=www
           npx cap add android
           cp www/icon-512.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png 2>/dev/null || true
+          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null 2>&1 || true
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
